@@ -31,6 +31,30 @@
     return parts.join(', ');
   }
 
+  function narrate(record, target, today){
+    const title=record.title;
+    const date=agenda.day(record);
+    const relativeDate=date&&(date===today?'hoje':date===target?'amanhã':dateLabel(date));
+    if(balance(record)){
+      const amount=record.amount!=null&&record.amount!==''&&Number.isFinite(Number(record.amount))
+        ? ' O valor é '+money(Number(record.amount))+'.' : '';
+      const limit=date ? (date<today?' venceu em ':date===today||date===target?' vence ':' vence em ') + relativeDate + '.' : ' está sem data de vencimento.';
+      return title+limit+amount+' O pagamento ainda precisa ser confirmado.';
+    }
+    const area=record.scope==='pessoal'?'na agenda pessoal':'na agenda da JUCA';
+    if(record.kind==='compromisso'){
+      if(!hasTime(record))return 'Você tem '+title+' '+area+', com horário a confirmar.';
+      const [hours,minutes]=agenda.time(record).split(':').map(Number);
+      const at=hours===1?'À 1 hora':'Às '+hours+' horas';
+      const when=minutes?at+' e '+minutes+(minutes===1?' minuto':' minutos'):at;
+      const status=['a_confirmar','aguardando_conferencia'].includes(record.status)?' O compromisso ainda precisa ser confirmado.':'';
+      return when+', você tem '+title+' '+area+'.'+status;
+    }
+    if(date&&date<today&&record.metadata?.recurrence!=='diária')return title+'. O prazo era '+dateLabel(date)+'.';
+    const task='Na lista '+(record.scope==='pessoal'?'pessoal':'da JUCA')+', falta '+title.charAt(0).toLocaleLowerCase('pt-BR')+title.slice(1)+'.';
+    return date>target&&record.metadata?.recurrence!=='diária'?task+' O prazo é '+dateLabel(date)+'.':task;
+  }
+
   function reply(records, question, now=new Date(), previous=null){
     const words=normalize(question);
     const today=agenda.dateKey(now);
@@ -54,47 +78,67 @@
     const matchTitle=words.length>=4&&open.find(x=>normalize(x.title).length>=4&&words.includes(normalize(x.title)));
     const conflict=agenda.conflicts(appointments,target);
     const lines=[];
+    const speech=[];
     let selected=null;
 
-    function add(label, items, empty, limit=Infinity){
-      if(items.length===0){if(empty)lines.push(empty);return;}
+    function say(line){
+      lines.push(line);
+      speech.push(line);
+    }
+
+    function add(label, items, empty, limit=Infinity, module=label){
+      if(!items.length){if(empty)say(empty);return;}
       lines.push(label+' ('+items.length+').');
-      for(const item of items.slice(0,limit)) lines.push(describe(item,target)+'.');
-      if(items.length>limit) lines.push('Mais '+(items.length-limit)+'. Pergunte pela lista dessa categoria.');
+      const visible=items.slice(0,limit);
+      let paragraph=module+'.';
+      for(const item of visible){
+        lines.push(describe(item,target)+'.');
+        const sentence=narrate(item,target,today);
+        if(paragraph.length+sentence.length>300){
+          speech.push(paragraph);
+          paragraph=sentence;
+        }else{
+          paragraph+=' '+sentence;
+        }
+      }
+      speech.push(paragraph);
+      if(items.length>limit){
+        say('Há mais '+(items.length-limit)+' nessa lista. Você pode pedir para ouvir todos.');
+      }
     }
 
     if(matchTitle){
       selected=matchTitle;
-      lines.push(describe(selected,target,true)+'.');
+      say(describe(selected,target,true)+'.');
     }else if(previous&&/^(e )?(quanto|qual (e )?o valor|quem|como|qual o prazo|quando|proximo passo|me diga mais)\b/.test(words)){
       selected=open.find(x=>x.id===previous);
-      lines.push(selected?describe(selected,target,true)+'.':'Esse registro não está mais entre as pendências.');
+      say(selected?describe(selected,target,true)+'.':'Esse registro não está mais entre as pendências.');
     }else if(/prioridade|urgente|primeiro|por onde|comec/.test(words)){
       selected=overdue.find(balance)||overdue[0]||duringDay[0]||nearBills[0]||noDate[0]||null;
-      lines.push(selected?'Minha sugestão para começar: '+describe(selected,target,true)+'.':'Nenhuma prioridade encontrada para este dia.');
+      say(selected?'Minha sugestão para começar: '+describe(selected,target,true)+'.':'Nenhuma prioridade encontrada para este dia.');
     }else if(/boleto|fatura|conta(s)? a pagar|pagamento|pagar|financeiro/.test(words)){
       add('Boletos e faturas a conferir',/atrasad|vencid/.test(words)?bills.filter(late):/hoje|amanha/.test(words)?bills.filter(occurs):bills,'Nenhum boleto ou fatura encontrado para essa consulta.');
     }else if(/atrasad|vencid/.test(words)){
       add('Pendências em atraso',overdue,'Nenhuma pendência em atraso no painel.');
     }else if(/compromisso|reuniao|atendimento|visita/.test(words)){
       add('Compromissos de '+dayName,appointments,'Nenhum compromisso marcado para '+dayName+'.');
-      if(conflict.length) lines.push('Horários em conflito: '+conflict.map(([time])=>time).join(', ')+'.');
+      if(conflict.length) say('Horários em conflito: '+conflict.map(([time])=>time).join(', ')+'.');
     }else if(/penden|tarefa|resolver|fazer/.test(words)&&!/resumo|agenda/.test(words)){
       add('Tarefas e pendências',/hoje|amanha/.test(words)?tasks:open.filter(x=>x.kind!=='compromisso'&&!balance(x)&&(occurs(x)||x.metadata?.recurrence!=='diária')),'Nenhuma tarefa encontrada para essa consulta.');
     }else if(/bom dia|boa tarde|boa noite|resumo|agenda|como (esta|ta) o dia|^(hoje|amanha)[?!. ]*$/.test(words)){
-      lines.push('Resumo de '+dayName+', '+dateLabel(target)+'.');
+      say('Aqui está sua agenda de '+dayName+', '+dateLabel(target)+'.');
       add('Compromissos',appointments,'Nenhum compromisso marcado.',4);
-      if(conflict.length) lines.push('Horários em conflito: '+conflict.map(([time])=>time).join(', ')+'.');
-      add('Tarefas do dia',tasks,'',3);
+      if(conflict.length) say('Horários em conflito: '+conflict.map(([time])=>time).join(', ')+'.');
+      add('Tarefas do dia',tasks,'',3,'Tarefas');
       add('Pendências em atraso',overdue.filter(x=>!balance(x)),'',3);
-      add('Boletos vencidos, próximos ou sem prazo',nearBills,'',3);
-      add('Outras pendências sem data',noDate.filter(x=>!occurs(x)),'',2);
+      add('Boletos vencidos, próximos ou sem prazo',nearBills,'',3,'Financeiro');
+      add('Outras pendências sem data',noDate.filter(x=>!occurs(x)),'',2,'Pendências sem data marcada');
       const future=open.filter(x=>!balance(x)&&x.metadata?.recurrence!=='diária'&&agenda.day(x)>target&&agenda.day(x)<=end);
       add('Próximos sete dias',future,'',2);
     }else{
-      lines.push('Posso consultar esta agenda. Pergunte pelo resumo do dia, compromissos de amanhã, atrasos, boletos ou o que resolver primeiro.');
+      say('Posso consultar esta agenda. Pergunte pelo resumo do dia, compromissos de amanhã, atrasos, boletos ou o que resolver primeiro.');
     }
-    return {lines,selected:selected?.id??null};
+    return {lines,speech,selected:selected?.id??null};
   }
 
   function bind(readAgenda){
@@ -133,6 +177,7 @@
         if(index>=lines.length){stop.disabled=true;return;}
         const utterance=new root.SpeechSynthesisUtterance(lines[index]);
         utterance.lang='pt-BR';
+        utterance.rate=0.94;
         if(voice)utterance.voice=voice;
         utterance.onend=()=>speakLine(index+1);
         utterance.onerror=()=>{
@@ -156,8 +201,9 @@
       }
       const answer=reply(data.records,question,new Date(),lastRecord);
       lastRecord=answer.selected;
-      lastAnswer=data.stale?['Dados da última atualização disponível.',...answer.lines]:answer.lines;
-      output.replaceChildren(...lastAnswer.map(line=>{
+      const notice=data.stale?['Dados da última atualização disponível.']:[];
+      lastAnswer=[...notice,...answer.speech];
+      output.replaceChildren(...[...notice,...answer.lines].map(line=>{
         const p=document.createElement('p');
         p.textContent=line;
         return p;
