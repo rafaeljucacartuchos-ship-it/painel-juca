@@ -31,26 +31,27 @@
     return parts.join(', ');
   }
 
-  function narrate(record, target, today){
+  function narrate(record, target, today, tomorrow){
     const title=record.title;
-    const date=agenda.day(record);
-    const relativeDate=date&&(date===today?'hoje':date===target?'amanhã':dateLabel(date));
+    const date=agenda.monthly(record)&&agenda.occurs(record,target)?target:agenda.day(record);
+    const relativeDate=date&&(date===today?'hoje':date===tomorrow?'amanhã':dateLabel(date));
     if(balance(record)){
       const amount=record.amount!=null&&record.amount!==''&&Number.isFinite(Number(record.amount))
         ? ' O valor é '+money(Number(record.amount))+'.' : '';
-      const limit=date ? (date<today?' venceu em ':date===today||date===target?' vence ':' vence em ') + relativeDate + '.' : ' está sem data de vencimento.';
+      const limit=date ? (date<today?' venceu em ':date===today||date===tomorrow?' vence ':' vence em ') + relativeDate + '.' : ' está sem data de vencimento.';
       return title+limit+amount+' O pagamento ainda precisa ser confirmado.';
     }
     const area=record.scope==='pessoal'?'na agenda pessoal':'na agenda da JUCA';
+    if(date&&date<today&&record.metadata?.recurrence!=='diária')return title+'. A data era '+dateLabel(date)+'.';
     if(record.kind==='compromisso'){
-      if(!hasTime(record))return 'Você tem '+title+' '+area+', com horário a confirmar.';
+      const whenDate=date&&date!==target?' em '+dateLabel(date):'';
+      const status=['a_confirmar','aguardando_conferencia'].includes(record.status)?' O compromisso ainda precisa ser confirmado.':'';
+      if(!hasTime(record))return 'Você tem '+title+' '+area+whenDate+', com horário a confirmar.'+status;
       const [hours,minutes]=agenda.time(record).split(':').map(Number);
       const at=hours===1?'À 1 hora':'Às '+hours+' horas';
       const when=minutes?at+' e '+minutes+(minutes===1?' minuto':' minutos'):at;
-      const status=['a_confirmar','aguardando_conferencia'].includes(record.status)?' O compromisso ainda precisa ser confirmado.':'';
-      return when+', você tem '+title+' '+area+'.'+status;
+      return when+whenDate+', você tem '+title+' '+area+'.'+status;
     }
-    if(date&&date<today&&record.metadata?.recurrence!=='diária')return title+'. O prazo era '+dateLabel(date)+'.';
     const task='Na lista '+(record.scope==='pessoal'?'pessoal':'da JUCA')+', falta '+title.charAt(0).toLocaleLowerCase('pt-BR')+title.slice(1)+'.';
     return date>target&&record.metadata?.recurrence!=='diária'?task+' O prazo é '+dateLabel(date)+'.':task;
   }
@@ -58,9 +59,10 @@
   function reply(records, question, now=new Date(), previous=null){
     const words=normalize(question);
     const today=agenda.dateKey(now);
-    const tomorrow=new Date(today+'T12:00:00-04:00');
-    tomorrow.setUTCDate(tomorrow.getUTCDate()+1);
-    const target=/\bamanha\b/.test(words)?agenda.dateKey(tomorrow):today;
+    const nextDay=new Date(today+'T12:00:00-04:00');
+    nextDay.setUTCDate(nextDay.getUTCDate()+1);
+    const tomorrow=agenda.dateKey(nextDay);
+    const target=/\bamanha\b/.test(words)?tomorrow:today;
     const dayName=target===today?'hoje':'amanhã';
     const horizon=new Date(target+'T12:00:00-04:00');
     horizon.setUTCDate(horizon.getUTCDate()+7);
@@ -93,7 +95,7 @@
       let paragraph=module+'.';
       for(const item of visible){
         lines.push(describe(item,target)+'.');
-        const sentence=narrate(item,target,today);
+        const sentence=narrate(item,target,today,tomorrow);
         if(paragraph.length+sentence.length>300){
           speech.push(paragraph);
           paragraph=sentence;
@@ -103,7 +105,7 @@
       }
       speech.push(paragraph);
       if(items.length>limit){
-        say('Há mais '+(items.length-limit)+' nessa lista. Você pode pedir para ouvir todos.');
+        say('Há mais '+(items.length-limit)+' nessa lista.');
       }
     }
 
@@ -120,7 +122,7 @@
       add('Boletos e faturas a conferir',/atrasad|vencid/.test(words)?bills.filter(late):/hoje|amanha/.test(words)?bills.filter(occurs):bills,'Nenhum boleto ou fatura encontrado para essa consulta.');
     }else if(/atrasad|vencid/.test(words)){
       add('Pendências em atraso',overdue,'Nenhuma pendência em atraso no painel.');
-    }else if(/compromisso|reuniao|atendimento|visita/.test(words)){
+    }else if(/compromisso|reuniao|atendimento|visita/.test(words)&&!/resumo/.test(words)){
       add('Compromissos de '+dayName,appointments,'Nenhum compromisso marcado para '+dayName+'.');
       if(conflict.length) say('Horários em conflito: '+conflict.map(([time])=>time).join(', ')+'.');
     }else if(/penden|tarefa|resolver|fazer/.test(words)&&!/resumo|agenda/.test(words)){
@@ -196,7 +198,9 @@
       const data=readAgenda();
       if(!data)return;
       if(!data.ready){
-        status.textContent='A agenda ainda está carregando. Atualize o painel ou tente novamente.';
+        status.textContent=data.unavailable
+          ?'Não foi possível carregar a agenda. Confira a conexão e atualize o painel.'
+          :'A agenda ainda está carregando. Tente novamente em instantes.';
         return;
       }
       const answer=reply(data.records,question,new Date(),lastRecord);
@@ -237,7 +241,7 @@
     dialog.addEventListener('close',reset);
     byId('voice-summary').onclick=()=>{input.value='Bom dia';send(input.value);};
     byId('voice-form').onsubmit=event=>{event.preventDefault();send(input.value);};
-    replay.onclick=()=>{if(lastAnswer.length)speak(lastAnswer);};
+    replay.onclick=()=>{if(readAgenda()&&lastAnswer.length)speak(lastAnswer);};
     stop.onclick=stopSpeaking;
     mic.disabled=!Recognition;
     mic.onclick=()=>{
